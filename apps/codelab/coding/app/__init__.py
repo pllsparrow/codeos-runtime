@@ -1,1 +1,0 @@
-"""Codelab Coding application package."""

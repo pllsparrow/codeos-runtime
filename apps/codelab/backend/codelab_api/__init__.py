@@ -1,1 +1,0 @@
-"""Standalone Codelab persistence API."""
