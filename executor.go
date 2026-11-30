@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -30,6 +31,7 @@ const (
 	maxProcesses        = 16
 	maxOpenFiles        = 32
 	executionTimeout    = 5 * time.Second
+	outputDrainTimeout  = 250 * time.Millisecond
 	controlUID          = 10001
 	controlGID          = 10000
 	sandboxUID          = 10002
@@ -169,6 +171,7 @@ func (e *SandboxExecutor) runCommand(ctx context.Context, workspace, program str
 		return RunResult{}, err
 	}
 	command := exec.Command(program, args...)
+	command.WaitDelay = outputDrainTimeout
 	command.Dir = workspace
 	command.Stdin = strings.NewReader(stdin)
 	command.Env = env
@@ -176,28 +179,36 @@ func (e *SandboxExecutor) runCommand(ctx context.Context, workspace, program str
 		Setpgid:    true,
 		Credential: &syscall.Credential{Uid: sandboxUID, Gid: sandboxGID, NoSetGroups: true},
 	}
-	stdout, err := command.StdoutPipe()
+	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
 		return RunResult{}, fmt.Errorf("create stdout pipe: %w", err)
 	}
-	stderr, err := command.StderrPipe()
+	defer stdout.Close()
+	stderr, stderrWriter, err := os.Pipe()
 	if err != nil {
+		_ = stdoutWriter.Close()
 		return RunResult{}, fmt.Errorf("create stderr pipe: %w", err)
 	}
-	if err := command.Start(); err != nil {
+	defer stderr.Close()
+
+	// Own both read ends so Wait cannot close them before their buffered data is drained.
+	command.Stdout, command.Stderr = stdoutWriter, stderrWriter
+	err = command.Start()
+	_ = stdoutWriter.Close()
+	_ = stderrWriter.Close()
+	if err != nil {
 		return RunResult{}, fmt.Errorf("start isolated process: %w", err)
 	}
 
-	stdoutDone := make(chan boundedOutput, 1)
-	stderrDone := make(chan boundedOutput, 1)
-	outputLimit := make(chan struct{}, 1)
-	go collectOutput(stdout, stdoutDone, outputLimit)
-	go collectOutput(stderr, stderrDone, outputLimit)
+	output := &executionOutput{remaining: maxOutputBytes, overflow: make(chan struct{})}
+	stdoutDone := make(chan []byte, 1)
+	stderrDone := make(chan []byte, 1)
+	go func() { stdoutDone <- output.read(stdout) }()
+	go func() { stderrDone <- output.read(stderr) }()
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- command.Wait() }()
 
 	var waitErr error
-	outputLimited := false
 	executionStopped := false
 	select {
 	case waitErr = <-waitDone:
@@ -205,8 +216,7 @@ func (e *SandboxExecutor) runCommand(ctx context.Context, workspace, program str
 		executionStopped = true
 		killProcessGroup(command.Process)
 		waitErr = <-waitDone
-	case <-outputLimit:
-		outputLimited = true
+	case <-output.overflow:
 		killProcessGroup(command.Process)
 		waitErr = <-waitDone
 	}
@@ -215,8 +225,21 @@ func (e *SandboxExecutor) runCommand(ctx context.Context, workspace, program str
 	// submitted process group before returning the result.
 	reapProcessGroup(command.Process, 250*time.Millisecond)
 	terminateSandboxDescendants()
-	out := <-stdoutDone
-	errOut := <-stderrDone
+	// Bound the drain even if a descendant still holds a write end after cleanup.
+	drainDeadline := time.Now().Add(outputDrainTimeout)
+	if err := stdout.SetReadDeadline(drainDeadline); err != nil {
+		_ = stdout.Close()
+	}
+	if err := stderr.SetReadDeadline(drainDeadline); err != nil {
+		_ = stderr.Close()
+	}
+	stdoutBytes, stderrBytes := <-stdoutDone, <-stderrDone
+	outputLimited := output.limited
+	if outputLimited {
+		stdoutBytes = removeIncompleteUTF8Tail(stdoutBytes)
+		stderrBytes = removeIncompleteUTF8Tail(stderrBytes)
+	}
+	out, errOut := string(stdoutBytes), string(stderrBytes)
 	if executionStopped {
 		timedOut := ctx.Err() == nil && errors.Is(executionContext.Err(), context.DeadlineExceeded)
 		errorType := "ExecutionCancelled"
@@ -225,21 +248,24 @@ func (e *SandboxExecutor) runCommand(ctx context.Context, workspace, program str
 			errorType = "TimeoutError"
 			message = fmt.Sprintf("execution exceeded %s", timeout)
 		}
-		return RunResult{OK: false, Stdout: out.text, Stderr: errOut.text, TimedOut: timedOut, Error: map[string]any{
+		return RunResult{OK: false, Stdout: out, Stderr: errOut, TimedOut: timedOut, Error: map[string]any{
 			"type":    errorType,
 			"message": message,
 		}}, nil
 	}
-	if outputLimited || out.limited || errOut.limited {
-		return RunResult{OK: false, Stdout: out.text, Stderr: errOut.text, Error: map[string]any{
+	if outputLimited {
+		return RunResult{OK: false, Stdout: out, Stderr: errOut, Error: map[string]any{
 			"type":    "OutputLimitError",
-			"message": "execution output exceeded 65536 bytes",
+			"message": fmt.Sprintf("execution output exceeded %d bytes", maxOutputBytes),
 		}}, nil
+	}
+	if errors.Is(waitErr, exec.ErrWaitDelay) && command.ProcessState != nil && command.ProcessState.Success() {
+		waitErr = nil
 	}
 	result := RunResult{
 		OK:       waitErr == nil,
-		Stdout:   out.text,
-		Stderr:   errOut.text,
+		Stdout:   out,
+		Stderr:   errOut,
 		TimedOut: false,
 		Error:    nil,
 	}
@@ -248,48 +274,51 @@ func (e *SandboxExecutor) runCommand(ctx context.Context, workspace, program str
 		result.ReturnCode = &code
 	}
 	if waitErr != nil {
-		result.Error = map[string]any{"type": "RuntimeError", "message": strings.TrimSpace(errOut.text)}
+		result.Error = map[string]any{"type": "RuntimeError", "message": strings.TrimSpace(errOut)}
 	}
 	return result, nil
 }
 
-type boundedOutput struct {
-	text    string
-	limited bool
+type executionOutput struct {
+	mu        sync.Mutex
+	remaining int
+	limited   bool
+	overflow  chan struct{}
 }
 
-func collectOutput(reader io.Reader, result chan<- boundedOutput, limitReached chan<- struct{}) {
-	data, limited := readBounded(reader, maxOutputBytes, limitReached)
-	result <- boundedOutput{text: string(data), limited: limited}
-}
-
-func readBounded(reader io.Reader, limit int, limitReached chan<- struct{}) ([]byte, bool) {
-	data := make([]byte, 0, limit)
+func (output *executionOutput) read(reader io.Reader) []byte {
+	var data []byte
 	chunk := make([]byte, 32*1024)
-	limited := false
 	for {
 		count, err := reader.Read(chunk)
 		if count > 0 {
-			remaining := limit - len(data)
-			if remaining > 0 {
-				kept := count
-				if kept > remaining {
-					kept = remaining
-				}
-				data = append(data, chunk[:kept]...)
-			}
-			if count > remaining && !limited {
-				limited = true
-				select {
-				case limitReached <- struct{}{}:
-				default:
-				}
-			}
+			data = output.append(data, chunk[:count])
 		}
 		if err != nil {
-			return data, limited
+			return data
 		}
 	}
+}
+
+func (output *executionOutput) append(data, chunk []byte) []byte {
+	output.mu.Lock()
+	defer output.mu.Unlock()
+	kept := min(len(chunk), output.remaining)
+	output.remaining -= kept
+	if kept < len(chunk) && !output.limited {
+		output.limited = true
+		close(output.overflow)
+	}
+	return append(data, chunk[:kept]...)
+}
+
+func removeIncompleteUTF8Tail(data []byte) []byte {
+	for last := max(0, len(data)-utf8.UTFMax+1); last < len(data); last++ {
+		if utf8.RuneStart(data[last]) && !utf8.FullRune(data[last:]) {
+			return data[:last]
+		}
+	}
+	return data
 }
 
 func killProcessGroup(process *os.Process) {
