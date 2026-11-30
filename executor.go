@@ -388,11 +388,22 @@ func (e UnixWorkerExecutor) call(ctx context.Context, envelope workerEnvelope) (
 	if err != nil {
 		return workerResponse{}, fmt.Errorf("runner worker unavailable: %w", err)
 	}
+	return callConn(ctx, connection, envelope)
+}
+
+func callConn(ctx context.Context, connection net.Conn, envelope workerEnvelope) (workerResponse, error) {
 	defer connection.Close()
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = connection.Close()
+	})
+	defer stopCancel()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = connection.SetDeadline(deadline)
 	}
 	if err := json.NewEncoder(connection).Encode(envelope); err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return workerResponse{}, contextErr
+		}
 		return workerResponse{}, fmt.Errorf("send worker request: %w", err)
 	}
 	responseChannel := make(chan workerResponse, 1)
