@@ -15,7 +15,7 @@
       <div class="nav-links">
         <a href="../#articles">深度文章</a>
         <a href="../try/">在线运行实例</a>
-        <a href="../#sandbox">Go 隔离沙箱</a>
+        <a href="#process-cleanup">Go 隔离沙箱</a>
         <a href="https://github.com/pllsparrow/codeos-runtime">GitHub</a>
       </div>
     </nav>
@@ -205,7 +205,7 @@ WHERE id = $2 AND version = $3;</code></pre>
         <a class="try-btn" href="../try/?example=go-worker-claim">运行实例 ↗</a>
       </div>
 
-      <h2>四、Context 超时取消、Linux 进程树清理与四大踩坑</h2>
+      <h2 id="process-cleanup">四、Context 超时取消、Linux 进程树清理与四大踩坑</h2>
       <p>
         在构建 <code>codeos-runtime</code> 断网代码执行器时，最容易出生产事故的不是语法，而是<strong>跨协程 Panic 击穿进程</strong>与<strong>超时后孤儿孙进程逃逸</strong>：
       </p>
