@@ -1,5 +1,7 @@
 # codeos-runtime
 
+简体中文 | [English](README_EN.md)
+
 CodeOS Runtime 是一个面向不可信 Python 3.12 和 Go 1.26 代码的执行服务。HTTP 控制面提供单次运行（`POST /internal/judge/runs`）和用例判题（`POST /internal/judge/submissions`），独立 Linux Worker 负责编译、执行和清理。两个容器通过共享 Unix domain socket 通信，部署只需 Docker Compose。
 
 ## 项目定位与核心工程挑战
@@ -148,6 +150,7 @@ go test -race -v ./...
 
 - [ADR-001 Sandbox 隔离与进程回收](docs/adr/ADR-001-sandbox-isolation-and-reaping.md)
 - [ADR-002 有界背压](docs/adr/ADR-002-bounded-backpressure.md)
+- [双流输出触发 HTTP 502 的故障复盘](docs/articles/sandbox-isolation-502-postmortem.md)
 
 ## 仓库目录结构
 
