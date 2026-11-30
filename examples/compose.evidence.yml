@@ -1,0 +1,15 @@
+services:
+  runner:
+    build:
+      dockerfile: examples/Dockerfile.evidence
+    image: ${CODEOS_EVIDENCE_IMAGE:?set CODEOS_EVIDENCE_IMAGE}
+    restart: "no"
+    environment:
+      CODEOS_RUNTIME_EVIDENCE: "1"
+    healthcheck:
+      disable: true
+  worker:
+    image: ${CODEOS_EVIDENCE_IMAGE:?set CODEOS_EVIDENCE_IMAGE}
+    restart: "no"
+    environment:
+      CODEOS_RUNTIME_EVIDENCE: "1"
