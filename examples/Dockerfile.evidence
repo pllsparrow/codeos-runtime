@@ -1,0 +1,16 @@
+ARG RUNTIME_BASE=codeos-runtime:local
+FROM golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81 AS source
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+
+FROM source AS verify
+RUN go version && go test -race -count=1 -v ./... && go vet ./...
+
+FROM source AS tools
+RUN CGO_ENABLED=0 go build -tags evidence -trimpath -o /out/codeos-codelab-runner ./cmd/runner \
+    && CGO_ENABLED=0 go build -trimpath -o /out/evidence-client ./cmd/evidence-client
+
+FROM ${RUNTIME_BASE}
+COPY --from=tools /out/ /usr/local/bin/
