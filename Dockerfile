@@ -24,6 +24,13 @@ RUN groupadd --system --gid 10000 control \
 
 COPY --from=builder /usr/local/go /usr/local/go
 
+# Match the sandbox build profile and keep the seed outside writable workspaces.
+RUN GOENV=off GOWORK=off GO111MODULE=off CGO_ENABLED=0 \
+    GOCACHE=/opt/codeos-stdlib-cache /usr/local/go/bin/go build -p=1 -trimpath \
+    fmt bufio strings strconv sort math container/heap encoding/json bytes \
+    && chmod -R a-w /opt/codeos-stdlib-cache
+ENV CODEOS_RUNNER_STDLIB_CACHE=/opt/codeos-stdlib-cache
+
 COPY --from=builder /out/codeos-codelab-runner /usr/local/bin/codeos-codelab-runner
 
 USER control

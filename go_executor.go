@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,25 @@ func goEnvironment(path string) []string {
 	return []string{"PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "GOENV=off", "GOWORK=off", "GO111MODULE=off", "GOPROXY=off", "GOSUMDB=off", "CGO_ENABLED=0", "GOMAXPROCS=1", "GOMEMLIMIT=128MiB", "HOME=" + path, "TMPDIR=" + path, "GOCACHE=" + filepath.Join(path, "cache")}
 }
 
+func seedGoCache(seedDir, workspace string, chown func(string, int, int) error) error {
+	cache := filepath.Join(workspace, "cache")
+	if err := os.CopyFS(cache, os.DirFS(seedDir)); err != nil {
+		return fmt.Errorf("copy standard-library cache: %w", err)
+	}
+	if err := filepath.WalkDir(cache, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("unexpected symlink: %s", path)
+		}
+		return chown(path, sandboxUID, sandboxGID)
+	}); err != nil {
+		return fmt.Errorf("assign private cache ownership: %w", err)
+	}
+	return nil
+}
+
 // Go needs a large virtual address reservation; the worker cgroup bounds real memory instead.
 // Fixed exec arguments keep learner source out of shells and deny dependency downloads.
 func goLauncher(cpu, fileBytes int) string {
@@ -52,6 +72,11 @@ func (e *SandboxExecutor) compileGo(ctx context.Context, source string) ([]byte,
 		return nil, RunResult{}, err
 	}
 	defer e.cleanupGo(workspace)
+	if seed := os.Getenv("CODEOS_RUNNER_STDLIB_CACHE"); seed != "" {
+		if err := seedGoCache(seed, workspace, os.Chown); err != nil {
+			return nil, RunResult{}, err
+		}
+	}
 	file := filepath.Join(workspace, "main.go")
 	if err = os.WriteFile(file, []byte(source), 0444); err != nil {
 		return nil, RunResult{}, err

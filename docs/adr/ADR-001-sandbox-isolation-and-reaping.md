@@ -23,27 +23,51 @@
 
 ### Unix domain socket 与取消
 
-两个容器共享 socket 卷。[`ServeWorker`，executor.go L462–505](../../executor.go#L462-L505) 将 socket 目录设为 `root:10000`、权限 `0750`，socket 设为 `10001:10000`、权限 `0660`。专用 sandbox UID 无法进入目录连接或移除 socket。
+两个容器共享 socket 卷。`ServeWorker` 将 socket 目录设为 `root:10000`、权限 `0750`，socket 设为 `10001:10000`、权限 `0660`。专用 sandbox UID 无法进入目录连接或移除 socket。[executor.go L473–495](../../executor.go#L473-L495)
 
-[`UnixWorkerExecutor.call` 与 `callConn`，executor.go L403–459](../../executor.go#L403-L459) 把请求期限写入 JSON 信封，用 `DialContext` 拨号，并配置 socket deadline。R01 在同步编码写入前登记 `context.AfterFunc`。当请求 context 结束，回调关闭连接，解除正在等待的写入或读取。写入失败时优先返回已有的 `ctx.Err()`，常规路径保留带上下文的传输错误。退出时停止回调并关闭连接。
+`UnixWorkerExecutor.call` 与 `callConn` 把请求期限写入 JSON 信封，用 `DialContext` 拨号，并配置 socket deadline。R01 在同步编码写入前登记 `context.AfterFunc`。当请求 context 结束，回调关闭连接，解除正在等待的写入或读取。写入失败时优先返回已有的 `ctx.Err()`，常规路径保留带上下文的传输错误。退出时停止回调并关闭连接。[executor.go L407–463](../../executor.go#L407-L463)
 
-[`handleWorkerConnection` 与 `watchWorkerDisconnect`，executor.go L508–563](../../executor.go#L508-L563) 在完整解码后创建 Worker 请求 context，监听连接断开，并应用信封中的期限。连接关闭会使监听读取返回，随后触发 Worker 侧取消。若写入中断且 Worker 未收到完整信封，解码错误路径直接结束该连接。
+`handleWorkerConnection` 与 `watchWorkerDisconnect` 在完整解码后创建 Worker 请求 context，监听连接断开，并应用信封中的期限。连接关闭会使监听读取返回，随后触发 Worker 侧取消。若写入中断且 Worker 未收到完整信封，解码错误路径直接结束该连接。[executor.go L512–526](../../executor.go#L512-L526)、[executor.go L563–567](../../executor.go#L563-L567)
 
 ### 终止进程组与回收孤儿
 
 [`runWorker`，cmd/runner/main.go L58–71](../../cmd/runner/main.go#L58-L71) 在创建执行器前启用 [`EnableChildSubreaper`，subreaper_linux.go L15–17](../../subreaper_linux.go#L15-L17)，用 `PR_SET_CHILD_SUBREAPER` 让失去直接父进程的后代重新归属 Worker。[`SandboxExecutor.Run` 与 `SandboxExecutor.Submit`，executor.go L87–139](../../executor.go#L87-L139) 共用 `executionMu`，锁覆盖命令执行、后代回收和工作区清理。
 
-- [`runCommand`，executor.go L167–208](../../executor.go#L167-L208) 以 `SysProcAttr{Setpgid: true, Credential: ...}` 启动命令。子进程的 UID/GID 为 `10002:10002`，首领 PID 也是新进程组的 PGID。Python 通过 [`pythonWrapper`，executor.go L329–343](../../executor.go#L329-L343) 设置 `RLIMIT_*`。Go 通过 [`goLauncher`，go_executor.go L41–45](../../go_executor.go#L41-L45) 设置 CPU、文件大小、文件描述符、任务数与 core dump 限制，并依靠 Worker cgroup 限制实际内存。
-- [`runCommand`，executor.go L210–240](../../executor.go#L210-L240) 在取消、超时或输出越界时调用 [`killProcessGroup`，executor.go L320–327](../../executor.go#L320-L327)，通过 `syscall.Kill(-process.Pid, syscall.SIGKILL)` 终止整组，组信号失败时尝试终止直接子进程。收到 `Cmd.Wait` 的结果后，再发送组信号清理仍存活的组成员。正常退出也走这段收尾。
+- `runCommand` 以 `SysProcAttr{Setpgid: true, Credential: ...}` 启动命令。子进程的 UID/GID 为 `10002:10002`，首领 PID 也是新进程组的 PGID。Python 通过 `pythonWrapper` 设置 `RLIMIT_*`。Go 通过 `goLauncher` 设置 CPU、文件大小、文件描述符、任务数与 core dump 限制，并依靠 Worker cgroup 限制实际内存。[executor.go L173–201](../../executor.go#L173-L201)、[executor.go L333–347](../../executor.go#L333-L347)、[go_executor.go L61–65](../../go_executor.go#L61-L65)
+- `runCommand` 在取消、超时或输出越界时调用 `killProcessGroup`，通过 `syscall.Kill(-process.Pid, syscall.SIGKILL)` 终止整组，组信号失败时尝试终止直接子进程。收到 `Cmd.Wait` 的结果后，再发送组信号清理仍存活的组成员。正常退出也走这段收尾。[executor.go L208–227](../../executor.go#L208-L227)、[executor.go L324–331](../../executor.go#L324-L331)
 - [`reapProcessGroup`，subreaper_linux.go L19–37](../../subreaper_linux.go#L19-L37) 在有界窗口内调用 `Wait4(-process.Pid, WNOHANG)` 回收已被收养的同组后代。随后 [`terminateSandboxDescendants`，subreaper_linux.go L39–75](../../subreaper_linux.go#L39-L75) 扫描 `/proc`，向仍使用 sandbox UID 的进程发 `SIGKILL`，并通过 `Wait4(-1, WNOHANG)` 回收其余退出状态。这一步也覆盖已脱离原进程组的 sandbox 后代。
+
+### R02 `WaitDelay` 边界修复
+
+`runCommand` 以 `strings.Reader` 提供 stdin，`os/exec` 通过管道复制输入。后代持有读端且复制受阻时，`command.WaitDelay = outputDrainTimeout` 将直接子进程退出后的复制等待限制为 250 ms，使 `Cmd.Wait` 能返回并进入后代清理。[executor.go L34](../../executor.go#L34)、[executor.go L174](../../executor.go#L174)、[executor.go L176](../../executor.go#L176)、[executor.go L208–227](../../executor.go#L208-L227)
+
+取消、命令超时和输出越界优先生成相应结果。随后仅在 `errors.Is(waitErr, exec.ErrWaitDelay)` 且直接子进程成功退出时清除等待错误，保留进程的成功结果和退出码。[executor.go L243–261](../../executor.go#L243-L261)、[executor.go L262–264](../../executor.go#L262-L264)、[executor.go L265–279](../../executor.go#L265-L279)
+
+继承 stdin 的回归测试 `TestWaitDelayWithInheritedStdin` 断言后代仍持有读端时，直接子进程成功退出，且 `Cmd.Wait` 能在测试时限内返回 `exec.ErrWaitDelay`。测试覆盖 `os/exec` 的等待行为。[executor_waitdelay_test.go L13–42](../../executor_waitdelay_test.go#L13-L42)、[executor_waitdelay_test.go L44–67](../../executor_waitdelay_test.go#L44-L67)
 
 ### 双流共用 64 KiB 输出预算
 
 [`maxOutputBytes`，runner.go L18–23](../../runner.go#L18-L23) 为 `65_536`。早期版本给 stdout 和 stderr 各分配 64 KiB，混合洪水可让合计留存超过 HTTP 契约。即使 Worker 已生成 `OutputLimitError`，[`Server.run`，runner.go L285–299](../../runner.go#L285-L299) 仍会因两流字节数合计超标返回 HTTP 502 `invalid_executor_output`，覆盖原本可返回给调用方的执行结果。
 
-[`executionOutput.read` 与 `executionOutput.append`，executor.go L278–309](../../executor.go#L278-L309) 让两个管道读者分别累积数据，并通过互斥锁从同一份剩余预算领取字节。首次丢弃字节时关闭 `overflow`，唤醒执行监督逻辑。恰好达到上限时仍可正常返回。[`runCommand`，executor.go L181–259](../../executor.go#L181-L259) 自行持有管道读端，直接子进程的 `Wait` 不会提前关闭它们。收尾后使用 [executor.go L25–39](../../executor.go#L25-L39) 定义的 `outputDrainTimeout = 250ms` 限制管道读完的等待时间。发生越界时，[`removeIncompleteUTF8Tail`，executor.go L311–318](../../executor.go#L311-L318) 移除两条流尾部的不完整 UTF-8 字符前缀，再生成输出结果。
+`executionOutput.read` 与 `executionOutput.append` 让两个管道读者分别累积数据，并通过互斥锁从同一份剩余预算领取字节。首次丢弃字节时关闭 `overflow`，唤醒执行监督逻辑。恰好达到上限时仍可正常返回。[executor.go L289–313](../../executor.go#L289-L313)
+
+`runCommand` 自行持有 stdout/stderr 的管道读端，直接子进程的 `Wait` 不会提前关闭它们。后代清理后，执行器为两个读端另设一个 250 ms 读取窗口。发生越界时，`removeIncompleteUTF8Tail` 移除两条流尾部的不完整 UTF-8 字符前缀，再生成输出结果。[executor.go L182–207](../../executor.go#L182-L207)、[executor.go L228–241](../../executor.go#L228-L241)、[executor.go L315–322](../../executor.go#L315-L322)
 
 [executor_output_test.go L9–42](../../executor_output_test.go#L9-L42) 中，`TestExecutionOutputSharesOneByteBudget` 断言双流合计恰为 65,536 B、流内容未串写且越界通知已发出。`TestExecutionOutputExactLimitAndIncompleteUTF8` 断言满额时保留完整字符且不触发超额，超额后的不完整字符尾部会被移除。
+
+### Go 标准库编译缓存
+
+当前独立仓库的 `Dockerfile` 在镜像构建时使用与 sandbox 编译匹配的参数，将常用标准库包预热到 `/opt/codeos-stdlib-cache`，通过 `chmod -R a-w` 移除所有写权限，再设置 `CODEOS_RUNNER_STDLIB_CACHE=/opt/codeos-stdlib-cache`。[Dockerfile L27–32](../../Dockerfile#L27-L32)
+
+`compileGo` 每次创建新的编译工作区。在配置 `CODEOS_RUNNER_STDLIB_CACHE` 的默认镜像中，编译前调用 `seedGoCache(seed, workspace, os.Chown)`，并将工作区的 `cache` 目录用作 `GOCACHE`。[go_executor.go L70–79](../../go_executor.go#L70-L79)、[go_executor.go L38–39](../../go_executor.go#L38-L39)、[go_executor.go L85](../../go_executor.go#L85)
+
+`seedGoCache` 先用 `os.CopyFS` 复制种子，再用 `filepath.WalkDir` 遍历副本，发现符号链接就报错，对其余条目调用 `chown` 交给 sandbox UID/GID。复制或改属主失败会终止本次编译。[go_executor.go L42–59](../../go_executor.go#L42-L59)
+
+三个离线单测均已通过，改属主调用由注入的函数检查。
+
+- `TestSeedGoCacheCopiesPrivatelyWithoutModifyingSeed` 检查副本可写、改属主参数正确且种子的内容与权限保持原样。[go_executor_test.go L11–84](../../go_executor_test.go#L11-L84)
+- `TestSeedGoCachePropagatesMissingSeedError` 检查种子缺失时返回包装了 `os.ErrNotExist` 的复制错误。[go_executor_test.go L86–96](../../go_executor_test.go#L86-L96)
+- `TestSeedGoCacheRejectsSymlinksBeforeChown` 检查拒绝符号链接且跳过对该链接的改属主调用。[go_executor_test.go L98–112](../../go_executor_test.go#L98-L112)
 
 ## 4. 实测证据
 
@@ -60,9 +84,9 @@
 
 ## 5. 代价、剩余风险与演进边界
 
-- **stdin 复制与清理顺序**。`runCommand` 使用 `strings.Reader`，`os/exec` 为此建立 stdin pipe 和复制 goroutine。若后代保留读端且复制受阻，`Cmd.Wait` 可能在直接子进程退出后继续等复制完成。当前 `WaitDelay` 为零，UID 扫尾和 stdout/stderr 的 250 ms drain 又在 `waitDone` 之后。普通同组场景由组强杀处理，这个等待边界仍然存在。[executor.go L167–235](../../executor.go#L167-L235)
+- **stdin 等待与后代清理**。`WaitDelay` 只约束直接子进程退出后 `Cmd.Wait` 内的管道等待。脱离进程组的后代仍依赖随后的 `terminateSandboxDescendants` 终止并回收。后代清理完成后，stdout/stderr 还有独立的 250 ms 读取窗口。[executor.go L173–176](../../executor.go#L173-L176)、[executor.go L208–236](../../executor.go#L208-L236)、[subreaper_linux.go L39–75](../../subreaper_linux.go#L39-L75)
 - **串行与进程身份**。`Wait4(-1)` 和按 UID 扫尾依赖单 Worker 容器内只有一个持锁执行器。首领退出后的数值 PGID 复用，以及从 `/proc` 读取 UID 到按 PID 发信号之间，仍存在进程身份变化的窗口。未来扩大同容器并行度前，需要按作业识别并回收进程集合。[executor.go L87–116](../../executor.go#L87-L116)、[subreaper_linux.go L19–75](../../subreaper_linux.go#L19-L75)
-- **两流共用截断标记**。共用的 `limited` 只记录本次命令是否超额。一条流超额时，另一条流自身原有的不完整 UTF-8 尾部也可能被裁掉。若改为逐流标记，还需验证非法 UTF-8 经 Unix JSON 序列化被替换后，响应仍符合 Runner 的字节预算。[executor.go L235–241](../../executor.go#L235-L241)、[executor.go L299–318](../../executor.go#L299-L318)、[runner.go L294–298](../../runner.go#L294-L298)
-- **连接、停机与目录回收**。Worker 在解码完整信封前依赖 socket 权限和客户端收尾，服务端缺少逐连接 I/O deadline。`runHTTP` 异步调用 `Shutdown`，Worker 的监听循环关闭后也不等待已经接入的 handler。目录删除是限时的尽力清理，`cleanupGo` 会忽略执行、改属主及删除错误。[executor.go L492–522](../../executor.go#L492-L522)、[cmd/runner/main.go L45–55](../../cmd/runner/main.go#L45-L55)、[go_executor.go L118–135](../../go_executor.go#L118-L135)
+- **两流共用截断标记**。共用的 `limited` 只记录本次命令是否超额。一条流超额时，另一条流自身原有的不完整 UTF-8 尾部也可能被裁掉。若改为逐流标记，还需验证非法 UTF-8 经 Unix JSON 序列化被替换后，响应仍符合 Runner 的字节预算。[executor.go L236–241](../../executor.go#L236-L241)、[executor.go L303–322](../../executor.go#L303-L322)、[runner.go L294–298](../../runner.go#L294-L298)
+- **连接、停机与目录回收**。Worker 在解码完整信封前依赖 socket 权限和客户端收尾，服务端缺少逐连接 I/O deadline。`runHTTP` 异步调用 `Shutdown`，Worker 的监听循环关闭后也不等待已经接入的 handler。目录删除是限时的尽力清理，`cleanupGo` 会忽略执行、改属主及删除错误。[executor.go L496–526](../../executor.go#L496-L526)、[cmd/runner/main.go L45–55](../../cmd/runner/main.go#L45-L55)、[go_executor.go L143–160](../../go_executor.go#L143-L160)
 - **非 Linux 平台 fail-closed**。非 Linux 构建提供 subreaper 桩函数，`NewSandboxExecutor` 和 `Ready` 会拒绝该平台。实际执行需要 Linux Worker。[subreaper_other.go L10–14](../../subreaper_other.go#L10-L14)、[executor.go L50–64](../../executor.go#L50-L64)
-- **Go 标准库缓存是演进项**。父工作台镜像实测过 `CODEOS_RUNNER_STDLIB_CACHE` 方案。镜像构建时预热只读标准库缓存种子，每个编译工作区用 `os.CopyFS` 复制一份私有可写缓存，保留工作区隔离。在本地 `fmt` 工作负载中，完整 Go 提交的中位耗时由 **7.758 s 降至 0.644 s**，包含缓存复制、执行和结果持久化。每组各 3 次，镜像构建时的预热成本在计时之外。当前独立仓库为保持最小构建基线，`go_executor.go` 和 `Dockerfile` 尚未内置种子。每个工作区使用新建目录下的私有 `GOCACHE`，镜像复制 Go 工具链即可运行。[go_executor.go L25–60](../../go_executor.go#L25-L60)、[Dockerfile L1–27](../../Dockerfile#L1-L27)
+- **Go 缓存复制成本与性能证据**。每次编译复制种子，占用本次工作区的空间和 I/O。父工作台镜像的历史 `fmt` 工作负载中，完整 Go 提交的中位耗时由 **7.758 s 降至 0.644 s**，包括缓存复制、执行和结果持久化。每组各 3 次，镜像构建时的预热成本在计时之外。当前独立仓库已内置种子，私有复制行为已通过离线单测。更新后的 Docker 端到端耗时仍需构建新镜像实测。[Dockerfile L27–32](../../Dockerfile#L27-L32)、[go_executor.go L66–85](../../go_executor.go#L66-L85)、[go_executor_test.go L11–112](../../go_executor_test.go#L11-L112)

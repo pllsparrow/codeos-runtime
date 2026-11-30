@@ -8,6 +8,9 @@ CodeOS Runtime 是一个面向不可信 Python 3.12 和 Go 1.26 代码的执行�
 - **孤儿进程回收**。Sandbox 子进程以 UID/GID `10002:10002` 启动，`Setpgid` 为每次命令建立独立进程组。停止执行时先向整组发送 `SIGKILL`。Worker 启用 `PR_SET_CHILD_SUBREAPER`，收养失去父进程的后代并回收退出状态，再按专用 UID 扫尾。
 - **双流输出上限**。stdout 与 stderr 共享 64 KiB 字节预算。首次越界触发进程组终止。回收后在有时限的窗口内读完管道，移除截断处未完成的 UTF-8 尾部。
 - **单槽有界背压与取消穿透**。默认只有一个 HTTP 执行槽，已通过校验的请求遇到满槽时直接收到 HTTP 503 `capacity_exceeded`。R01 在 `callConn` 开始写入前通过 `context.AfterFunc` 登记关连接回调，客户端取消也能打断正在阻塞的 Unix socket 写入。
+- **R02 stdin 等待上限**。执行器设置 `command.WaitDelay = outputDrainTimeout`，将直接子进程退出后等待 stdin 复制的时间限制为 250 ms，避免脱离进程组的后代持有 stdin 读端时无限阻塞 `Cmd.Wait`。`Cmd.Wait` 返回后，执行器继续按专用 UID 清理后代。
+- **Go 标准库编译缓存预热**。`Dockerfile` 在镜像构建时预热常用标准库包，并设置只读种子 `CODEOS_RUNNER_STDLIB_CACHE=/opt/codeos-stdlib-cache`。默认镜像中的每次 Go 编译都通过 `seedGoCache` 把种子私有复制到本次工作区，发现符号链接时拒绝使用该副本。离线单测覆盖私有复制、种子缺失和符号链接拒绝。
+- **CI 自动化**。`.github/workflows/ci.yml` 运行 `go vet`、`go test -race` 和 Docker Compose smoke test，检查服务就绪、鉴权、Python 执行和 Go 判题。
 
 ## 系统架构
 
@@ -153,8 +156,11 @@ go test -race -v ./...
 | [cmd/runner/](cmd/runner/) | HTTP Runner 和 Linux Worker 入口 |
 | [runner.go](runner.go) | HTTP 鉴权、请求校验、执行准入和响应校验 |
 | [executor.go](executor.go)、[go_executor.go](go_executor.go) | Unix socket 协议、Python 执行、Go 编译与判题 |
+| [go_executor_test.go](go_executor_test.go) | Go 标准库缓存种子的离线单测 |
+| [executor_cancel_test.go](executor_cancel_test.go)、[executor_waitdelay_test.go](executor_waitdelay_test.go) | Unix socket 写入期取消与继承 stdin 的等待上限回归测试 |
 | [subreaper_linux.go](subreaper_linux.go)、[subreaper_other.go](subreaper_other.go) | Linux 孤儿进程回收与非 Linux 构建入口 |
 | [compose.yml](compose.yml)、[Dockerfile](Dockerfile) | 双容器拓扑与运行时镜像 |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | Go 静态检查、竞态检测与 Docker Compose smoke test |
 | [cmd/evidence-client/](cmd/evidence-client/)、[examples/](examples/)、[scripts/](scripts/) | 测量客户端、端到端示例、隔离探针与复现脚本 |
 | [docs/](docs/)、[docs/adr/](docs/adr/) | 静态站点与架构决策记录 |
 
