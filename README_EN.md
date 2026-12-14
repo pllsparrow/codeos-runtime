@@ -163,6 +163,6 @@ To reproduce the mixed-output defect, run the same harness against the baseline 
 | [compose.yml](compose.yml), [Dockerfile](Dockerfile) | Two-container deployment and runtime image |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | Go vet, race detection, and Docker Compose smoke test |
 | [cmd/evidence-client/](cmd/evidence-client/), [examples/](examples/), [scripts/](scripts/) | Measurement client, end-to-end examples, isolation probes, and reproduction scripts |
-| [docs/](docs/), [docs/adr/](docs/adr/) | Static site and architecture decision records |
+| [docs/adr/](docs/adr/), [docs/articles/](docs/articles/) | Architecture decision records and technical articles |
 
 See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

@@ -165,6 +165,6 @@ go test -race -v ./...
 | [compose.yml](compose.yml)、[Dockerfile](Dockerfile) | 双容器拓扑与运行时镜像 |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | Go 静态检查、竞态检测与 Docker Compose smoke test |
 | [cmd/evidence-client/](cmd/evidence-client/)、[examples/](examples/)、[scripts/](scripts/) | 测量客户端、端到端示例、隔离探针与复现脚本 |
-| [docs/](docs/)、[docs/adr/](docs/adr/) | 静态站点与架构决策记录 |
+| [docs/adr/](docs/adr/)、[docs/articles/](docs/articles/) | 架构决策记录与技术文章 |
 
 许可证见 [MIT](LICENSE) 和 [第三方声明](THIRD_PARTY_NOTICES.md)。
