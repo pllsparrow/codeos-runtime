@@ -1,5 +1,9 @@
 # codeos-runtime
 
+[![CI](https://github.com/pllsparrow/codeos-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/pllsparrow/codeos-runtime/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](go.mod)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 简体中文 | [English](README_EN.md)
 
 CodeOS Runtime 是一个面向不可信 Python 3.12 和 Go 1.26 代码的执行服务。HTTP 控制面提供单次运行（`POST /internal/judge/runs`）和用例判题（`POST /internal/judge/submissions`），独立 Linux Worker 负责编译、执行和清理。两个容器通过共享 Unix domain socket 通信，部署只需 Docker Compose。

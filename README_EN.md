@@ -1,5 +1,9 @@
 # codeos-runtime
 
+[![CI](https://github.com/pllsparrow/codeos-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/pllsparrow/codeos-runtime/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](go.mod)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 [简体中文](README.md) | English
 
 CodeOS Runtime executes untrusted Python 3.12 and Go 1.26 code. The HTTP Runner handles single runs (`POST /internal/judge/runs`) and judges submissions against test cases (`POST /internal/judge/submissions`). A separate Linux Worker compiles and runs code and cleans up afterward. Docker Compose runs the two containers with a shared Unix domain socket.
